@@ -1020,7 +1020,6 @@ class TestHourlyCompleteness:
     def test_complete_for_cleared_on_transport_error(self, station, monkeypatch):
         """A transport error during the fetch clears hourly_complete_for so the
         scheduler retries on the next iteration."""
-        from tests.stream_helpers import make_stream_with_transport_error
         monkeypatch.setattr(network, "get_stream",
                             make_stream_with_transport_error(
                                 "soda_springs_hourly.json", 800))
