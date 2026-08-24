@@ -231,6 +231,102 @@ class TestSetTzColor:
 
 
 # ---------------------------------------------------------------------------
+# seconds_in_error: tracks how long color has continuously been ERROR
+# ---------------------------------------------------------------------------
+
+class _FailingNTP:
+    """Stand-in NTP client whose .datetime always raises OSError."""
+
+    @property
+    def datetime(self):
+        raise OSError("[test] simulated NTP failure")
+
+
+class _SucceedingNTP:
+    """Stand-in NTP client whose .datetime returns the host machine's current time."""
+
+    @property
+    def datetime(self):
+        import time as _time
+        return _time.localtime()
+
+
+class TestSecondsInError:
+    """seconds_in_error must track continuous time spent in the ERROR color."""
+
+    def _clock(self):
+        return Clock({'CLOCK_TWENTYFOUR': False, 'CLOCK_DELIMITER': ':'})
+
+    def test_starts_counting_immediately_since_color_starts_as_error(self, monkeypatch):
+        """color is ERROR from construction, so seconds_in_error is non-None right away."""
+        monkeypatch.setattr("clock.time.monotonic", lambda: 100.0)
+        c = self._clock()
+        assert c.color == COLOR_ERROR
+        assert c.seconds_in_error == 0.0
+
+        monkeypatch.setattr("clock.time.monotonic", lambda: 142.5)
+        assert c.seconds_in_error == 42.5
+
+    def test_failed_sync_extends_the_same_error_streak(self, monkeypatch):
+        """A failed sync_network_time() call keeps the original _error_since, not a new one."""
+        monkeypatch.setattr("clock.time.monotonic", lambda: 100.0)
+        monkeypatch.setattr("clock.time.sleep", lambda s: None)  # skip the real inter-retry sleep
+        c = self._clock()
+        c.ntp = _FailingNTP()
+
+        monkeypatch.setattr("clock.time.monotonic", lambda: 400.0)
+        c.sync_network_time()
+
+        assert c.color == COLOR_ERROR
+        assert c.seconds_in_error == 300.0   # counted from construction, not from the failed call
+
+    def test_successful_sync_clears_error(self, monkeypatch):
+        """A successful sync_network_time() resets seconds_in_error to None."""
+        monkeypatch.setattr("clock.time.monotonic", lambda: 100.0)
+        c = self._clock()
+        c.set_tz("America/New_York")  # so the success branch has a DST rule to check
+        c.ntp = _SucceedingNTP()
+
+        assert c.seconds_in_error is None   # set_tz already moved color to UNCERTAIN, not ERROR
+        c.sync_network_time()
+        assert c.color == COLOR_NORMAL
+        assert c.seconds_in_error is None
+
+    def test_uncertain_clears_error(self, monkeypatch):
+        """uncertain() moves color away from ERROR, clearing seconds_in_error."""
+        monkeypatch.setattr("clock.time.monotonic", lambda: 100.0)
+        c = self._clock()
+        assert c.seconds_in_error is not None
+        c.uncertain()
+        assert c.color == COLOR_UNCERTAIN
+        assert c.seconds_in_error is None
+
+    def test_set_tz_transition_out_of_error_clears_it(self, monkeypatch):
+        """set_tz() moving color from ERROR to UNCERTAIN/NORMAL clears seconds_in_error."""
+        monkeypatch.setattr("clock.time.monotonic", lambda: 100.0)
+        c = self._clock()
+        assert c.seconds_in_error is not None
+        c.set_tz("America/New_York")
+        assert c.color == COLOR_UNCERTAIN
+        assert c.seconds_in_error is None
+
+    def test_re_entering_error_after_clearing_starts_a_fresh_streak(self, monkeypatch):
+        """Once cleared, a new failure starts _error_since fresh rather than reusing the old one."""
+        monkeypatch.setattr("clock.time.monotonic", lambda: 100.0)
+        monkeypatch.setattr("clock.time.sleep", lambda s: None)  # skip the real inter-retry sleep
+        c = self._clock()
+        c.uncertain()
+        assert c.seconds_in_error is None
+
+        monkeypatch.setattr("clock.time.monotonic", lambda: 500.0)
+        c.ntp = _FailingNTP()
+        c.sync_network_time()
+
+        assert c.color == COLOR_ERROR
+        assert c.seconds_in_error == 0.0
+
+
+# ---------------------------------------------------------------------------
 # wait() with no timezone set: silent but still blocks until the minute rolls
 # ---------------------------------------------------------------------------
 

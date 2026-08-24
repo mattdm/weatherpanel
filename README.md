@@ -171,6 +171,61 @@ The clock supports US timezones only (CircuitPython lacks `zoneinfo`):
 Eastern, Central, Mountain, Arizona (no DST), Pacific, Alaska, and Hawaii.
 Timezone is detected automatically from NOAA station data.
 
+## Status colors
+
+The panel and the onboard NeoPixel use color to communicate status at a
+glance. All of these are overridable via `colors.toml` (see the
+`STATUS_*_COLOR`, `CLOCK_*_COLOR`, `TEMP_COLOR_*`, `RAIN_COLOR_*`,
+`SNOW_COLOR_*`, and `COMFORT_COLOR` keys in `appconfig.py`'s
+`COLOR_DEFAULTS`).
+
+### Clock text
+
+| Color | Meaning |
+| --- | --- |
+| White | Synced — timezone known and NTP has succeeded |
+| Purple | Uncertain — timezone known, but NTP hasn't synced yet (or Wi-Fi is currently down) |
+| Magenta | Error — NTP sync has been failing. If this persists for 30 minutes straight, the device forces a full reset to recover |
+
+### Onboard NeoPixel
+
+The single NeoPixel gives at-a-glance feedback without obscuring the matrix.
+
+| Color | Meaning |
+| --- | --- |
+| Blue | Working — fetching the hourly weather forecast |
+| Purple | Working — fetching historical data |
+| Cyan | Working — station info, location, or bounds check |
+| Yellow | Working — Wi-Fi connect / basic network |
+| Green | Success (transient — cleared by the next idle state) |
+| Orange | Failure (sticky — persists until the next successful operation) |
+| Red | Wi-Fi down (sticky — persists until reconnected) |
+
+### Boot/query screen labels
+
+| Color | Meaning |
+| --- | --- |
+| Blue | Querying |
+| Green | Success |
+| Orange | Failure or error |
+| Purple | Stale data |
+
+### Current-temperature label
+
+The current-temperature label on the forecast screen turns **purple** when
+the NOAA forecast model hasn't updated in a while (12+ hours — at least two
+missed update cycles), signaling that the displayed forecast may be stale.
+It reverts automatically the next time fresh data renders.
+
+### Temperature and precipitation gradients
+
+The forecast graph itself uses color gradients rather than discrete status
+colors: a blue-white-orange gradient for temperature (relative to historical
+highs/lows), a green overlay for the 68-72°F "comfort zone," and blue/cyan
+bars for rain/snow intensity. See the `TEMP_COLOR_*`, `COMFORT_COLOR`,
+`RAIN_COLOR_*`, and `SNOW_COLOR_*` keys in `appconfig.py` for the specific
+anchor colors.
+
 ## Development
 
 Install dev dependencies (host Python, not on the board):

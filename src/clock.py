@@ -38,13 +38,35 @@ class Clock:
         self.COLOR_ERROR     = config.get('CLOCK_ERROR_COLOR',     COLOR_DEFAULTS['CLOCK_ERROR_COLOR'])
         self.COLOR_UNCERTAIN = config.get('CLOCK_UNCERTAIN_COLOR', COLOR_DEFAULTS['CLOCK_UNCERTAIN_COLOR'])
 
-        self.color = self.COLOR_ERROR
+        self._error_since = None   # monotonic() timestamp of when color last became ERROR
+        self._set_color(self.COLOR_ERROR)
         self.tz = None
         self.__dstrule = None
         self._synced = False   # True once NTP has succeeded at least once
 
         self.ntp = network.ntp()
         self.rtc = rtc.RTC()
+
+    def _set_color(self, color):
+        """Set self.color, tracking how long we've continuously been in ERROR.
+
+        Starts the ``_error_since`` clock the first time color becomes
+        COLOR_ERROR, and clears it whenever color becomes anything else, so
+        ``seconds_in_error`` reports how long the current error streak has
+        lasted rather than a one-shot timestamp."""
+        self.color = color
+        if color == self.COLOR_ERROR:
+            if self._error_since is None:
+                self._error_since = time.monotonic()
+        else:
+            self._error_since = None
+
+    @property
+    def seconds_in_error(self):
+        """Seconds since the clock last entered ERROR state, or None if not currently erroring."""
+        if self._error_since is None:
+            return None
+        return time.monotonic() - self._error_since
 
     def sync_network_time(self):
         """Sync RTC from NTP, retry on failure."""
@@ -58,13 +80,13 @@ class Clock:
                 timedelta = time.mktime(network_time) - time.mktime(self.rtc.datetime)
                 self.rtc.datetime = network_time
                 self._synced = True
-                self.color = self.COLOR_NORMAL if self.__dstrule else self.COLOR_UNCERTAIN
+                self._set_color(self.COLOR_NORMAL if self.__dstrule else self.COLOR_UNCERTAIN)
                 print(f"Time is now {self.isotime} (adjusted by {timedelta:+} s)")
                 break
             except OSError as e:
                 print(f"{e}")
                 tries += 1
-                self.color = self.COLOR_ERROR
+                self._set_color(self.COLOR_ERROR)
                 if not network.has_budget(min_budget_s=NTP_MIN_BUDGET_S):
                     print("Budget exhausted — skipping NTP retry")
                     break
@@ -91,7 +113,7 @@ class Clock:
         # - timezone known, not yet synced → UNCERTAIN (purple) — pre-sync is not an error
         # - timezone unknown → leave color unchanged
         if self.__dstrule:
-            self.color = self.COLOR_NORMAL if self._synced else self.COLOR_UNCERTAIN
+            self._set_color(self.COLOR_NORMAL if self._synced else self.COLOR_UNCERTAIN)
 
     @property
     def utc(self):
@@ -159,7 +181,7 @@ class Clock:
 
     def uncertain(self):
         """Mark clock as uncertain (purple color)."""
-        self.color = self.COLOR_UNCERTAIN
+        self._set_color(self.COLOR_UNCERTAIN)
         print("Clock not certain.")
 
     def wait(self):

@@ -29,6 +29,8 @@ FORECAST_STALE_MINUTES = 1440        # 24 h: NOAA forecast too old to be meteoro
 TEMP_STALE_MINUTES = 720            # 12 h: current-temp label turns purple if NOAA model is this old.
                                 # NOAA's model cadence is ~6 h, so 12 h means at least two
                                 # consecutive update cycles were missed — genuinely exceptional.
+CLOCK_ERROR_RESET_MINUTES = 30      # force a full reset if the clock stays in ERROR (magenta) this
+                                # long — recovers from a stuck NTP client regardless of cause
 
 
 class PortalNeeded(Exception):
@@ -381,6 +383,11 @@ def run(config):
 
             clock.sync_network_time()
             display.update_clock(clock)
+
+            if (clock.seconds_in_error is not None
+                    and clock.seconds_in_error >= CLOCK_ERROR_RESET_MINUTES * 60):
+                print(f"Clock unable to sync for {clock.seconds_in_error/60:.0f} min — forcing reset")
+                microcontroller.reset()
 
             _ensure_temp_range(display, station, config, led)
 

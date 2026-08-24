@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 from statusled import BLUE, CYAN, GREEN, ORANGE, PURPLE, RED, YELLOW, StatusLED
 import scheduler
 from scheduler import (
-    BOOT_PORTAL_THRESHOLD_MINUTES, FORECAST_STALE_MINUTES,
+    BOOT_PORTAL_THRESHOLD_MINUTES, CLOCK_ERROR_RESET_MINUTES, FORECAST_STALE_MINUTES,
     TEMP_STALE_MINUTES,
     _fmt_age,
 )
@@ -412,21 +412,26 @@ class _TestExit(Exception):
 
 
 def _make_run_mocks(monkeypatch, *, check_seq, monotonic_seq,
-                   exit_via_clock=False, hourly_update_age=0, display=None):
+                   exit_via_clock=False, hourly_update_age=0, display=None,
+                   clock_seconds_in_error=None):
     """Patch scheduler.run() dependencies for portal-trigger and boot-display tests.
 
-    ``check_seq``         -- iterable of values returned by network.check() in order.
-    ``monotonic_seq``     -- iterable of floats returned by scheduler.monotonic() in order.
-    ``exit_via_clock``    -- when True, clock.wait() raises _TestExit so the loop exits
-                             cleanly at the end of a successful iteration.
-    ``hourly_update_age`` -- value returned by station.hourly_update_age (default 0 = fresh).
-    ``display``           -- if provided, used as the Display instance instead of a fresh
-                             MagicMock(); allows callers to inspect display state after run().
+    ``check_seq``              -- iterable of values returned by network.check() in order.
+    ``monotonic_seq``          -- iterable of floats returned by scheduler.monotonic() in order.
+    ``exit_via_clock``         -- when True, clock.wait() raises _TestExit so the loop exits
+                                  cleanly at the end of a successful iteration.
+    ``hourly_update_age``      -- value returned by station.hourly_update_age (default 0 = fresh).
+    ``display``                -- if provided, used as the Display instance instead of a fresh
+                                  MagicMock(); allows callers to inspect display state after run().
+    ``clock_seconds_in_error`` -- value returned by clock.seconds_in_error (default None = not
+                                  in error); set to a number to exercise the reset-on-prolonged-
+                                  error path.
     """
     import microcontroller as _mc
     _mc.watchdog.timeout = 60
 
     clock_mock = MagicMock()
+    clock_mock.seconds_in_error = clock_seconds_in_error
     if exit_via_clock:
         clock_mock.wait.side_effect = _TestExit
     _display = display if display is not None else MagicMock()
@@ -564,6 +569,59 @@ class TestRunStartupReset:
             "_reset_session() must be called exactly once at startup — "
             "before the while-loop begins"
         )
+
+
+# ---------------------------------------------------------------------------
+# Reset after prolonged clock error
+# ---------------------------------------------------------------------------
+
+class TestClockErrorReset:
+    """A clock stuck in ERROR color past CLOCK_ERROR_RESET_MINUTES forces a reset."""
+
+    def test_reset_called_past_threshold(self, monkeypatch):
+        """microcontroller.reset() fires once seconds_in_error crosses the threshold."""
+        import microcontroller as _mc
+        _mc.reset.reset_mock()
+        _make_run_mocks(
+            monkeypatch,
+            check_seq=["MyNet"],
+            monotonic_seq=[0, 0, 0],
+            exit_via_clock=True,
+            clock_seconds_in_error=CLOCK_ERROR_RESET_MINUTES * 60 + 1,
+        )
+        with pytest.raises(_TestExit):
+            scheduler.run(_BASE_CONFIG)
+        _mc.reset.assert_called_once()
+
+    def test_reset_not_called_below_threshold(self, monkeypatch):
+        """No reset while seconds_in_error is still under the threshold."""
+        import microcontroller as _mc
+        _mc.reset.reset_mock()
+        _make_run_mocks(
+            monkeypatch,
+            check_seq=["MyNet"],
+            monotonic_seq=[0, 0, 0],
+            exit_via_clock=True,
+            clock_seconds_in_error=CLOCK_ERROR_RESET_MINUTES * 60 - 1,
+        )
+        with pytest.raises(_TestExit):
+            scheduler.run(_BASE_CONFIG)
+        _mc.reset.assert_not_called()
+
+    def test_reset_not_called_when_not_in_error(self, monkeypatch):
+        """No reset when the clock isn't in an error streak at all (seconds_in_error is None)."""
+        import microcontroller as _mc
+        _mc.reset.reset_mock()
+        _make_run_mocks(
+            monkeypatch,
+            check_seq=["MyNet"],
+            monotonic_seq=[0, 0, 0],
+            exit_via_clock=True,
+            clock_seconds_in_error=None,
+        )
+        with pytest.raises(_TestExit):
+            scheduler.run(_BASE_CONFIG)
+        _mc.reset.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -837,6 +895,7 @@ class TestRedrawGate:
                 raise _TestExit
 
         clock_mock = MagicMock()
+        clock_mock.seconds_in_error = None   # not in error by default
         clock_mock.wait.side_effect = _wait
 
         display_mock = MagicMock()

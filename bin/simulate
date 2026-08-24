@@ -22,6 +22,12 @@ Options:
                        taken; an explicit --port value fails if the port is in use)
     --wifi-delay N     Seconds to sleep in the simulated Wi-Fi connect call (default: 2.0)
     --broken-wifi      Simulate a Wi-Fi network that never connects
+    --break-ntp        Start with NTP sync failing (clock shows magenta); toggle live via the
+                       "Break NTP" button or by sending "toggle-ntp" over the worker's stdin
+    --clock-error-reset-minutes N
+                       Override scheduler.CLOCK_ERROR_RESET_MINUTES for this run, so a stuck
+                       clock (--break-ntp) forces a reset in N minutes instead of 30 — useful
+                       for watching the auto-reset live without waiting on the real threshold
     --fake-usb         Simulate a USB cable connected (shows the USB warning screen in portal mode)
 
 The settings.toml is the same file used on the device. All keys are optional;
@@ -138,10 +144,23 @@ sys.modules.pop("adafruit_requests")
 import adafruit_requests  # noqa: E402
 
 
+# Worker-side flag toggled by the "toggle-ntp" stdin command / --break-ntp;
+# checked by _FakeNTP.datetime below. Deliberately independent of the DNS/ISP
+# faults — NTP can fail (e.g. a wedged client, a dead cached server address)
+# without any HTTP traffic being affected, and vice versa.
+_ntp_broken = [False]
+
+
 class _FakeNTP:
-    """Stand-in NTP client that returns the host machine's local time."""
+    """Stand-in NTP client that returns the host machine's local time.
+
+    Raises OSError instead, matching real NTP sync-failure behavior, while
+    _ntp_broken[0] is set — see the "Break NTP" fault injection below.
+    """
     @property
     def datetime(self):
+        if _ntp_broken[0]:
+            raise OSError("[sim] NTP unreachable")
         return time.localtime()
 
 
@@ -225,6 +244,15 @@ def _build_parser():
                    help="Seconds to sleep in the simulated Wi-Fi connect call (default: 2.0)")
     p.add_argument("--broken-wifi", action="store_true", dest="broken_wifi",
                    help="Simulate a Wi-Fi network that never connects")
+    p.add_argument("--break-ntp", action="store_true", dest="break_ntp",
+                   help="Start with NTP sync failing (clock shows magenta); "
+                        "toggle with the live-window button or 'toggle-ntp' over stdin")
+    p.add_argument("--clock-error-reset-minutes", type=float, default=None,
+                   dest="clock_error_reset_minutes", metavar="N",
+                   help="Override scheduler.CLOCK_ERROR_RESET_MINUTES so a stuck clock "
+                        "(--break-ntp) triggers the auto-reset in N minutes instead of the "
+                        "production default — useful for watching the reset happen live "
+                        "without waiting 30 real minutes")
     p.add_argument("--fake-usb", action="store_true", dest="fake_usb",
                    help="Simulate a USB cable connected (shows the USB warning screen in portal mode)")
     p.add_argument("--_worker", action="store_true", dest="_worker",
@@ -314,6 +342,7 @@ _portal_mode    = False             # True when running the configuration portal
 _scheduler_wifi  = [False]          # tracks simulated WiFi state in non-portal mode
 _sim_dns_broken  = [False]          # tracks simulated DNS break state
 _sim_isp_broken  = [False]          # tracks simulated ISP break state
+_sim_ntp_broken  = [False]          # tracks simulated NTP break state
 _worker_stdin    = None             # stdin pipe of the worker subprocess (set by main)
 # Set True while portal.run() is executing so _refresh_and_save uses fast
 # flat rendering — antialiased circles are not useful for a 1-bit monochrome
@@ -487,6 +516,11 @@ def _start_reader_threads(proc):
                 _sim_isp_broken[0] = True
             elif line == "[sim] ISP restored":
                 _sim_isp_broken[0] = False
+            # Track NTP break state for the Break NTP button.
+            elif line == "[sim] NTP broken":
+                _sim_ntp_broken[0] = True
+            elif line == "[sim] NTP restored":
+                _sim_ntp_broken[0] = False
             sys.__stdout__.write(line + "\n")
             sys.__stdout__.flush()
 
@@ -612,6 +646,20 @@ def _live_draw_panel():
         _pg_screen.blit(isp_surf, (
             btn_x + (_BTN_W - isp_surf.get_width()) // 2,
             isp_btn_y + (_BTN_H - isp_surf.get_height()) // 2,
+        ))
+
+        ntp_btn_y = isp_btn_y + _BTN_H + _BTN_MAR
+        ntp_rect = pygame.Rect(btn_x, ntp_btn_y, _BTN_W, _BTN_H)
+        ntp_broken = _sim_ntp_broken[0]
+        if wifi_up:
+            ntp_col = _BTN_DISC if ntp_broken else _BTN_COL
+        else:
+            ntp_col = _BTN_DISABLED
+        pygame.draw.rect(_pg_screen, ntp_col, ntp_rect, border_radius=4)
+        ntp_surf = _pg_font.render("Restore NTP" if ntp_broken else "Break NTP", True, _BTN_TXT)
+        _pg_screen.blit(ntp_surf, (
+            btn_x + (_BTN_W - ntp_surf.get_width()) // 2,
+            ntp_btn_y + (_BTN_H - ntp_surf.get_height()) // 2,
         ))
 
     # --- Scrolling log (full width) ---
@@ -742,6 +790,17 @@ def _live_pump():
                         if _worker_stdin is not None:
                             try:
                                 _worker_stdin.write(b"toggle-isp\n")
+                                _worker_stdin.flush()
+                            except OSError:
+                                pass
+                        continue
+                    ntp_btn_y = isp_btn_y + _BTN_H + _BTN_MAR
+                    ntp_rect = pygame.Rect(btn_x, ntp_btn_y, _BTN_W, _BTN_H)
+                    if ntp_rect.collidepoint(event.pos):
+                        _sim_ntp_broken[0] = not _sim_ntp_broken[0]
+                        if _worker_stdin is not None:
+                            try:
+                                _worker_stdin.write(b"toggle-ntp\n")
                                 _worker_stdin.flush()
                             except OSError:
                                 pass
@@ -1236,6 +1295,14 @@ def _run_scheduler_main(args):
             print("[sim] Connected")
         _wifi.radio.connect = _sim_wifi_connect
 
+    # --- NTP simulation ----------------------------------------------------
+    # Independent of Wi-Fi/DNS/ISP state — a real device can have NTP fail
+    # while everything else works fine, so the sim shouldn't tie this to
+    # those faults either.
+    _ntp_broken[0] = args.break_ntp
+    if args.break_ntp:
+        print("[sim] NTP broken")
+
     # Used by DNS and ISP toggle commands to wake the scheduler immediately so
     # the fault takes effect on the next network operation rather than waiting
     # up to 59 s for clock.wait() or RETRY_DELAY_S to expire naturally.
@@ -1326,6 +1393,10 @@ def _run_scheduler_main(args):
                         # next request starts fresh and immediately hits the patch.
                         _network_mod._reset_session()
                         print("[sim] DNS broken" if _dns_broken[0] else "[sim] DNS restored")
+                        _wake_event.set()
+                    elif cmd == "toggle-ntp":
+                        _ntp_broken[0] = not _ntp_broken[0]
+                        print("[sim] NTP broken" if _ntp_broken[0] else "[sim] NTP restored")
                         _wake_event.set()
                     elif cmd == "toggle-isp":
                         _isp_broken[0] = not _isp_broken[0]
@@ -1570,6 +1641,24 @@ def _run_scheduler_main(args):
             except KeyboardInterrupt:
                 print("\n[sim] interrupted", flush=True)
                 return
+
+    # --clock-error-reset-minutes: override the production threshold so a
+    # developer watching --break-ntp in --live mode doesn't have to wait a
+    # real 30 minutes to see the auto-reset fire. Has no effect on pytest —
+    # the automated tests verify the threshold via mocked time.monotonic(),
+    # never by sleeping.
+    if args.clock_error_reset_minutes is not None:
+        scheduler.CLOCK_ERROR_RESET_MINUTES = args.clock_error_reset_minutes
+        print(f"[sim] CLOCK_ERROR_RESET_MINUTES overridden to {args.clock_error_reset_minutes}")
+
+    # microcontroller.reset() is a no-op MagicMock by default (see sim_stubs);
+    # make it actually reboot the sim, reusing the existing SimWatchdogReset
+    # restart machinery below, so scheduler.py's forced-reset-on-stuck-clock
+    # path is visibly observable rather than silently swallowed.
+    import microcontroller as _mc
+    def _sim_reset():
+        raise SimWatchdogReset("microcontroller.reset() called")
+    _mc.reset = _sim_reset
 
     # WatchDogTimeout is registered by setup_hardware(); grab the class now so
     # the restart loop can catch escaped RAISE-mode timeouts alongside RESET.
