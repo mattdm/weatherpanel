@@ -1,0 +1,4 @@
+# Settings for bin/simulate with the somerville_dec2026 fixture (fetched 2026-12-07 16:56; contains 140F outlier)
+LATITUDE = "42.39"
+LONGITUDE = "-71.11"
+AUTO_SCALE = 1

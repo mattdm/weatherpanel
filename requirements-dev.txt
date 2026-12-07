@@ -7,3 +7,7 @@ pygame
 inotify_simple
 tomli-w
 adafruit-circuitpython-miniqr
+adafruit-circuitpython-connectionmanager
+adafruit-circuitpython-requests
+adafruit-circuitpython-json-stream
+adafruit-circuitpython-typing
