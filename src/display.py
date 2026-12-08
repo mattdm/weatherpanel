@@ -564,14 +564,17 @@ class Display(BaseDisplay):
         for hour in hourly_data.values():
             if hour.end <= current_time:
                 continue
-            tp = max(0, min(height - 1, round(height // 2 + (midpoint_temp - hour.temperature) / scale_factor)))
             hour_date = hour.start[:10]
             hour_slot = None
             for slot in historical_data:
                 if slot is not None and slot['date'] == hour_date:
                     hour_slot = slot
                     break
-            temp_col_data.append((tp, _temp_color_index(len(self.temperature_palette), hour.temperature, hour_slot), hour_slot))
+            if hour.temperature is None:
+                temp_col_data.append((None, None, hour_slot))
+            else:
+                tp = max(0, min(height - 1, round(height // 2 + (midpoint_temp - hour.temperature) / scale_factor)))
+                temp_col_data.append((tp, _temp_color_index(len(self.temperature_palette), hour.temperature, hour_slot), hour_slot))
 
         # Precipitation dots use a (period, run_length) pattern: draw when
         # (y - phase) % period < run_length.  QPF-based density is computed
@@ -594,32 +597,44 @@ class Display(BaseDisplay):
 
             # Track temperature extremes in the text overlay areas to reposition
             # labels so they don't obscure the temperature line.
-            if x < self.current_temp_label.width or x > width - max(17, self.clock_label.width):
+            if hourly_temp_point is not None and (
+                x < self.current_temp_label.width or x > width - max(17, self.clock_label.width)
+            ):
                 peakpoint = min(peakpoint, hourly_temp_point)
                 valleypoint = max(valleypoint, hourly_temp_point)
 
             for y in range(0, height):
                 self.temperature_forecast_bitmap[x, y] = 0
 
-            # Fill this column using the midpoint-split algorithm: each column
-            # owns the rows from its dot to the midpoint toward each neighbour,
-            # preventing adjacent filler dots from sharing a row (L-shaped bumps).
-            prev_y = temp_col_data[x - 1][0] if x > 0 else hourly_temp_point
-            next_y = temp_col_data[x + 1][0] if x < len(temp_col_data) - 1 else hourly_temp_point
-            fill_min, fill_max = column_fill_range(hourly_temp_point, prev_y, next_y)
-            for row in range(fill_min, fill_max + 1):
-                self.temperature_forecast_bitmap[x, row] = color
+            if hourly_temp_point is not None:
+                # Fill this column using the midpoint-split algorithm: each column
+                # owns the rows from its dot to the midpoint toward each neighbour,
+                # preventing adjacent filler dots from sharing a row (L-shaped bumps).
+                prev_y = temp_col_data[x - 1][0] if x > 0 else None
+                next_y = temp_col_data[x + 1][0] if x < len(temp_col_data) - 1 else None
+                if prev_y is None:
+                    prev_y = hourly_temp_point
+                if next_y is None:
+                    next_y = hourly_temp_point
+                fill_min, fill_max = column_fill_range(hourly_temp_point, prev_y, next_y)
+                for row in range(fill_min, fill_max + 1):
+                    self.temperature_forecast_bitmap[x, row] = color
 
             if x == 0:
-                suffix = _temp_record_suffix(
-                    hour.temperature, hour_slot, self.temp_min, self.temp_max
-                )
-                self.current_temp_label.text  = f"{hour.temperature}°{suffix}"
-                self.current_temp_label.color = self.temperature_palette[color]
-                label = _TEMP_COLOR_LABELS[color] if 0 <= color < len(_TEMP_COLOR_LABELS) else "?"
-                hist_date = hour_slot['date'] if hour_slot is not None else "none"
-                print(f"Temperature: '{hour.temperature}°{suffix}' (color index {color}: {label})"
-                      f"  historical slot: {hist_date}")
+                if hour.temperature is None:
+                    self.current_temp_label.text = "--°"
+                    self.current_temp_label.color = self.temperature_palette[1]
+                    print("Temperature: '--°' (missing/implausible)")
+                else:
+                    suffix = _temp_record_suffix(
+                        hour.temperature, hour_slot, self.temp_min, self.temp_max
+                    )
+                    self.current_temp_label.text  = f"{hour.temperature}°{suffix}"
+                    self.current_temp_label.color = self.temperature_palette[color]
+                    label = _TEMP_COLOR_LABELS[color] if 0 <= color < len(_TEMP_COLOR_LABELS) else "?"
+                    hist_date = hour_slot['date'] if hour_slot is not None else "none"
+                    print(f"Temperature: '{hour.temperature}°{suffix}' (color index {color}: {label})"
+                          f"  historical slot: {hist_date}")
 
             if hour.precipitation:
                 hourly_precipitation_point = height - int(((hour.precipitation / 100) * height) + 0.5)

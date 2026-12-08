@@ -210,3 +210,45 @@ class TestUpdateForecastHourSlot:
             f"Expected '70°!' but got {label_text!r} — "
             "hour_slot for x==0 may be using the wrong date's historical slot"
         )
+
+
+class TestMissingTemperatureRender:
+    """Display.update_forecast() handles hours whose temperature is None."""
+
+    def test_none_temperature_middle_hour_leaves_gap(self, sim_display):
+        """A None temperature in the middle leaves column x blank without shifting later hours."""
+        hourly = {}
+        for i in range(65):
+            temp = None if i == 10 else 60
+            day = 4 + (i // 24)
+            hr = i % 24
+            nxt_day = 4 + ((i + 1) // 24)
+            nxt_hr = (i + 1) % 24
+            hourly[f"h{i}"] = _make_hour(
+                f"2024-07-{day:02d}T{hr:02d}:00:00-05:00",
+                f"2024-07-{nxt_day:02d}T{nxt_hr:02d}:00:00-05:00",
+                temp,
+            )
+
+        sim_display.update_forecast(hourly, [None, None, None, None], hourly["h0"].start)
+        bmp = sim_display.temperature_forecast_bitmap
+        assert all(bmp[10, y] == 0 for y in range(bmp.height))
+        assert any(bmp[11, y] != 0 for y in range(bmp.height))
+
+    def test_none_temperature_first_hour_shows_placeholder(self, sim_display):
+        """When hour 0 has temperature=None, current_temp_label shows '--°'."""
+        hourly = {}
+        for i in range(65):
+            temp = None if i == 0 else 60
+            day = 4 + (i // 24)
+            hr = i % 24
+            nxt_day = 4 + ((i + 1) // 24)
+            nxt_hr = (i + 1) % 24
+            hourly[f"h{i}"] = _make_hour(
+                f"2024-07-{day:02d}T{hr:02d}:00:00-05:00",
+                f"2024-07-{nxt_day:02d}T{nxt_hr:02d}:00:00-05:00",
+                temp,
+            )
+
+        sim_display.update_forecast(hourly, [None, None, None, None], hourly["h0"].start)
+        assert sim_display.current_temp_label.text == "--°"

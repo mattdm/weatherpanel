@@ -34,6 +34,10 @@ ACIS_TEMP_RANGE_MIN_BUDGET_SECONDS     = 40  # PRISM POST, full 1981–present r
 # when a new stable year becomes available.
 _PRISM_FALLBACK_EDATE = "2025-12-31"
 
+# Reject hourly forecast temperatures further than this many °F outside the
+# location's confirmed PRISM all-time min/max (e.g. a corrupted 140°F spike).
+TEMP_SANITY_MARGIN = 20
+
 # Minimum snow_fraction values inferred from shortForecast text when griddata
 # shows zero snowfall (6-hour window granularity can lag the hourly text forecast
 # at rain-to-snow transition boundaries). Values reflect how "frozen" each type
@@ -762,16 +766,35 @@ class Station:
 
                         h.start = period['startTime']
                         h.end = period['endTime']
-                        h.temperature = period['temperature']
+                        temp = period['temperature']
                         if period['temperatureUnit'] != "F":
                             print("Warning: temperature not in Fahrenheit?")
+                        if (
+                            not self.temp_range_is_fallback
+                            and self.temp_min is not None
+                            and self.temp_max is not None
+                            and not (
+                                self.temp_min - TEMP_SANITY_MARGIN
+                                <= temp
+                                <= self.temp_max + TEMP_SANITY_MARGIN
+                            )
+                        ):
+                            print(
+                                f"Warning: implausible temperature {temp}°F at {h.start} "
+                                f"(outside {self.temp_min - TEMP_SANITY_MARGIN}°F – "
+                                f"{self.temp_max + TEMP_SANITY_MARGIN}°F) — ignoring"
+                            )
+                            h.temperature = None
+                        else:
+                            h.temperature = temp
                         if period['probabilityOfPrecipitation']['unitCode'] != "wmoUnit:percent":
                             print("Warning: probability of precipitation not in percent?")
                         h.precipitation = period['probabilityOfPrecipitation']['value'] or 0
                         h.forecast = period['shortForecast']
 
                         utc_key = _parse_utc_key(h.start)
-                        print(f"  {h.start[11:16]}  {h.temperature:3}°  {h.precipitation:3}%  {h.forecast}")
+                        temp_str = f"{h.temperature:3}°" if h.temperature is not None else " --°"
+                        print(f"  {h.start[11:16]}  {temp_str}  {h.precipitation:3}%  {h.forecast}")
                         new_store[utc_key] = h
                     except (KeyError, TypeError, ValueError) as e:
                         print(f"Warning: skipping malformed period {i}: {e}")

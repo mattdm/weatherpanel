@@ -361,6 +361,7 @@ HISTORICAL_LATLONS = {
     "somerville":         ("42.39",   "-71.10"),
     "somerville_may2026":  ("42.39",   "-71.10"),
     "somerville_may2026b": ("42.39",   "-71.10"),
+    "somerville_dec2026":  ("42.39",   "-71.11"),
     "yosemite":           ("37.86",   "-119.54"),
     "gardner_ma":         ("42.5751", "-71.998"),
     "hillsborough_nh":    ("43.1145", "-71.902"),
@@ -1921,3 +1922,86 @@ class TestGriddataBoundsGuards:
 # ---------------------------------------------------------------------------
 # validTimes informational log
 # ---------------------------------------------------------------------------
+
+
+class TestTemperatureSanityCheck:
+    """Hourly temperatures > TEMP_SANITY_MARGIN (20°F) outside confirmed PRISM
+    min/max are set to None instead of corrupting the graph."""
+
+    def _make_hourly_payload(self, temps):
+        periods = []
+        for idx, temp in enumerate(temps):
+            periods.append({
+                "number": idx + 1,
+                "startTime": f"2026-12-09T{idx % 24:02d}:00:00-05:00",
+                "endTime": f"2026-12-09T{(idx + 1) % 24:02d}:00:00-05:00",
+                "temperature": temp,
+                "temperatureUnit": "F",
+                "probabilityOfPrecipitation": {"unitCode": "wmoUnit:percent", "value": 0},
+                "shortForecast": "Clear",
+            })
+        return {
+            "properties": {
+                "updateTime": "2026-12-09T00:00:00+00:00",
+                "periods": periods,
+            }
+        }
+
+    def test_somerville_dec2026_rejects_140f_spike(self, station, monkeypatch):
+        """Real captured Somerville Dec 2026 data has a 140°F spike that is ignored."""
+        station.temp_min = -10
+        station.temp_max = 98
+        station.temp_range_is_fallback = False
+        monkeypatch.setattr(
+            network, "get_stream", make_hourly_stream("somerville_dec2026_hourly.json")
+        )
+        station.get_hourly_forecast(hours=72)
+
+        temps = [h.temperature for h in station.hourly.values()]
+        assert len(temps) == 72
+        assert all(t is None or t <= 118 for t in temps)
+        assert any(t is None for t in temps)
+
+    def test_boundary_within_margin_accepted(self, station, monkeypatch):
+        """Temperatures at exactly temp_min - 20 and temp_max + 20 are accepted."""
+        station.temp_min = 0
+        station.temp_max = 100
+        station.temp_range_is_fallback = False
+        monkeypatch.setattr(
+            network, "get_stream", _dict_to_stream(self._make_hourly_payload([-20, 50, 120]))
+        )
+        station.get_hourly_forecast(hours=3)
+        assert [h.temperature for h in station.hourly.values()] == [-20, 50, 120]
+
+    def test_outside_margin_sets_temperature_none(self, station, monkeypatch):
+        """Temperatures beyond ±20°F of confirmed PRISM bounds become None."""
+        station.temp_min = 0
+        station.temp_max = 100
+        station.temp_range_is_fallback = False
+        monkeypatch.setattr(
+            network, "get_stream", _dict_to_stream(self._make_hourly_payload([-21, 50, 121]))
+        )
+        station.get_hourly_forecast(hours=3)
+        assert [h.temperature for h in station.hourly.values()] == [None, 50, None]
+
+    def test_skipped_when_temp_range_is_fallback(self, station, monkeypatch):
+        """Fallback scale (-5..105) must not reject extreme temperatures."""
+        station.temp_min = -5
+        station.temp_max = 105
+        station.temp_range_is_fallback = True
+        monkeypatch.setattr(
+            network, "get_stream", _dict_to_stream(self._make_hourly_payload([-40, 130]))
+        )
+        station.get_hourly_forecast(hours=2)
+        assert [h.temperature for h in station.hourly.values()] == [-40, 130]
+
+    def test_skipped_when_temp_range_is_none(self, station, monkeypatch):
+        """Unset temp_min/temp_max does not reject temperatures."""
+        station.temp_min = None
+        station.temp_max = None
+        station.temp_range_is_fallback = False
+        monkeypatch.setattr(
+            network, "get_stream", _dict_to_stream(self._make_hourly_payload([140]))
+        )
+        station.get_hourly_forecast(hours=1)
+        assert [h.temperature for h in station.hourly.values()] == [140]
